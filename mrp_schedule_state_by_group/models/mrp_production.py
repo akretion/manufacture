@@ -1,6 +1,7 @@
 #  Copyright (C) 2015 Akretion (http://www.akretion.com).
 
 from odoo import api, models
+from odoo.tools import groupby
 
 
 class MrpProduction(models.Model):
@@ -20,12 +21,36 @@ class MrpProduction(models.Model):
         mo_with_group = self.filtered(lambda mo: mo.source_procurement_group_id)
         mo_without_group = self - mo_with_group
         for group in mo_with_group.mapped("source_procurement_group_id"):
-            plannable_group = group._is_mo_plannable()
-            for mo in group.group_mo_ids:
-                res[mo.id] = plannable_group
+            # we need group.group_mo_ids to know if MO is plannable depending on the
+            # whole group
+            for _key, grouped_mos in groupby(
+                group.group_mo_ids,
+                key=self._get_mo_plannable_group_key,
+            ):
+                grouped_mos = self.browse([mo.id for mo in grouped_mos])
+                plannable_group = grouped_mos._is_plannable_group()
+                for mo in grouped_mos:
+                    res[mo.id] = plannable_group
         no_group_plannable = super(MrpProduction, mo_without_group)._get_mo_plannable()
         res.update(no_group_plannable)
         return res
+
+    def _get_mo_plannable_group_key(self, mo):
+        """Return the key used to group MOs when computing their plannable state.
+
+        Override this method to split a procurement group further.
+        """
+        return (mo.source_procurement_group_id.id,)
+
+    def _is_plannable_group(self):
+        return all(
+            [
+                x.reservation_state == "assigned"
+                for x in self.filtered(
+                    lambda mo: mo.state not in ("done", "cancel", "draft")
+                )
+            ]
+        )
 
     @api.model_create_multi
     def create(self, vals_list):
